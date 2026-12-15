@@ -19,11 +19,11 @@
 | 功能 | 状态 |
 |---|---|
 | 单人在线（含任务、保存） | ✅ **完整可用** |
-| 创建私人大厅 | ⚠️ 卡在「正在连接中」（见 `交接文档-第三阶段.md` 第七节） |
+| 创建私人大厅 | ⚠️ 卡在「正在连接中」 |
 | 多人大厅 / 联机 | ❌ 协议层为专用服务器架构，非 P2P，无数据基础 |
 
 > 路由共 **45 条**，覆盖登录 → 大厅 → 任务 → 结算全流程。
-> 详细技术细节见 `交接文档-第三阶段.md`（R1152 根因、证书、HTTP/2、路由回退等）。
+> 从零开始重置并完整跑通一次，见 [从头重置存档并完整测试](#从头重置存档并完整测试)。
 
 ---
 
@@ -85,7 +85,7 @@ OBT 客户端有硬性的在线依赖，关服后表现为三类错误：
   [2]  启动            起桩并启动游戏
   [3]  停止            关闭桩
   [4]  状态检查        桩 / hosts / CA / 进程
-  [5]  Steam 伪装      安装或移除模拟层
+  [5]  Steam 伪装      steamclient 模式启动 / 检查 / 卸载
   [6]  时间与 OBT      忽略时区与期限
   [7]  卸载            移除 hosts / CA
   [8]  打开日志目录
@@ -100,7 +100,7 @@ OBT 客户端有硬性的在线依赖，关服后表现为三类错误：
 | **2 启动** | 前置校验 → 起桩（离线回放）→ 自检 4 个域名证书 → 拉起游戏 exe |
 | **3 停止** | 关掉 443 上的桩进程 |
 | **4 状态** | 桩/hosts/CA/进程/端口/hosts 条目/最近日志一次看全 |
-| **5 Steam 伪装** | 交互式安装/卸载 Goldberg 模拟层（原 DLL 自动备份） |
+| **5 Steam 伪装** | `steamclient` 模式（保留原版 DLL，推荐）的检查与启动；`regular` 模式（替换 DLL）保留为备选并带警告 |
 | **6 时间与 OBT** | 体检 OBT 窗口、JWT 过期、响应里的时间窗口、Date 头；加 `-Fix` 一键修复 |
 | **7 卸载** | 停桩 → 移除 hosts（UAC）→ 卸 CA → 可选卸 Steam 伪装 |
 
@@ -123,6 +123,29 @@ OBT 客户端有硬性的在线依赖，关服后表现为三类错误：
 
 - Windows 10/11 x64，Python 3.11+
 - `pip install msgpack h2 cryptography`
+
+### 0.5 准备 Steam 模拟层（steamclient 模式）
+
+官方关服后需要模拟 Steam 环境才能启动游戏。**注意用 `steamclient` 注入模式，
+不要替换游戏的 `steam_api64.dll`**（替换会崩 `0xC0000005`）。
+
+本仓库不分发这些二进制，需自行准备到 `_b\steam_emu\steamclient_mode\`：
+
+```
+steamclient.dll
+steamclient64.dll
+ColdClientLoader.ini
+steamclient_loader_x32.exe
+steamclient_loader_x64.exe
+GameOverlayRenderer.dll        （建议一并放入）
+GameOverlayRenderer64.dll      （建议一并放入）
+```
+
+来源：[gse_fork releases](https://github.com/alex47exe/gse_fork) 的
+**experimental steamclient 构建**。放好后把 `ColdClientLoader.ini` 里的
+`Exe` / `ExeRunDir` 改成你的游戏路径、`AppId` 保持 `3065170`。
+
+完整说明见 [脱离 Steam 启动](#脱离-steam-启动)。
 
 ### 1. 生成并信任证书
 
@@ -217,7 +240,7 @@ _b/
 ├─ tools/switch_mode.ps1    在线 / 离线模式切换（带进程保护）
 ├─ tools/refresh_tokens.py  刷新 routes 里 JWT 的 exp
 ├─ selftest.py              证书链 + SNI + msgpack 自测
-└─ steam_emu/               Goldberg Steam 模拟层安装/卸载
+└─ steam_emu/               Steam 模拟层（steamclient 注入模式为主，regular 替换为备选）
 ```
 
 ---
@@ -268,27 +291,233 @@ _b/
 
 **⑤ UI 显示为空不代表流程卡死**
 `/v1/consent/countries/zh-hans` 的列表、用户协议正文即使显示为空，游戏往往仍能继续往下走。
-实测：国家列表空白时点中间按钮可通过；协议页三个按钮中点**左边会闪退**、点**右边弹同意框**、点**中间直接进入**。
-先试能不能点过去，再纠结显示问题。
+**国家列表空白时直接点中间按钮即可通过；协议页三个按钮中点左边会闪退、点右边弹同意框、点中间直接进入。**
+先试能不能点过去，再纠结显示问题。完整操作要点见 [从头重置存档并完整测试](#从头重置存档并完整测试)。
 
 > `countries` 的正确响应形态是**对象包数组**：`{"language":"zh-hans","countries":[{"country_code":"CN","country_name":"中国"}]}`。
 > 直接返回纯数组 `[{...}]` 会让客户端**不再请求后续接口**，直接退回「无法连接至网络」。
 
 ---
 
-## 脱离 Steam 启动
+## 从头重置存档并完整测试
 
-官方关服后 Steam 可能不再允许启动该 App。`_b/steam_emu/` 提供可逆的模拟层安装：
+想验证「全新玩家」路径，或者准备从零录一遍完整流程时，按下面做。
+这条流程已实测走通：清空本地存档 → 启动 → 走完首次设置 → 建角色 → 进大厅 → 接任务 → 保存，全程无报错。
 
-```powershell
-# 退出游戏和 Steam 后
-powershell -ExecutionPolicy Bypass -File "_b\steam_emu\install_emu.ps1"
-# 回滚
-powershell -ExecutionPolicy Bypass -File "_b\steam_emu\uninstall_emu.ps1"
+### 1. 本地存档在哪里
+
+游戏**不写自己的目录**，存档由 Steam 模拟层托管在：
+
+```
+%APPDATA%\GSE Saves\<AppId>\remote\win64_save\
 ```
 
-需要先把 [Goldberg](https://github.com/alex47exe/gse_fork) 的 `steam_api64.dll`
-（`release/regular/x64/`）放到 `_b/steam_emu/payload/`。项目本身不分发该 DLL。
+MHWilds Ascendance OBT 的 AppId 是 `3065170`，所以完整路径是：
+
+```
+%APPDATA%\GSE Saves\3065170\remote\win64_save\
+```
+
+里面通常是 4 个文件：
+
+| 文件 | 大小 | 说明 |
+|---|---|---|
+| `SS4_data00-1.bin` | 约 97 KB | 主存档 |
+| `SS4_data002Slot.bin` | 约 193 KB | 第 2 槽位 |
+| `SS4_data003Slot.bin` | 约 193 KB | 第 3 槽位 |
+| `SS4_data004Slot.bin` | 约 193 KB | 第 4 槽位 |
+
+> AppId 也可以从游戏目录的 `steam_appid.txt` 读到，不必死记。
+
+### 2. 备份（先做这一步）
+
+```powershell
+$src = "$env:APPDATA\GSE Saves\3065170"
+$dst = "$env:USERPROFILE\Desktop\MHWilds-save-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+
+New-Item -ItemType Directory -Force -Path $dst | Out-Null
+Copy-Item -Path "$src\*" -Destination $dst -Recurse -Force
+
+# 核对文件数与总字节数，两边必须一致
+Get-ChildItem $src -Recurse -File | Measure-Object Length -Sum
+Get-ChildItem $dst -Recurse -File | Measure-Object Length -Sum
+```
+
+**务必先备份再清空**。存档一旦被新进度覆盖就无法找回。
+
+### 3. 清空存档
+
+```powershell
+$saves = "$env:APPDATA\GSE Saves\3065170\remote\win64_save"
+Get-ChildItem $saves -File -Force | Remove-Item -Force
+```
+
+**只删 `win64_save` 里的文件，保留目录本身** —— 目录结构留着，模拟层会自己往里写新档。
+
+### 4. 重启桩与游戏
+
+存档是客户端本地的，**服务器侧不存任何存档**（S3 通配路由对所有 PUT/GET 都回空 200），
+所以清空本地就等于真正从头开始，不用清 `routes.json`、也不用重装证书。
+
+不过仍建议**重启一次桩**，让日志从干净状态开始，方便对照：
+
+```powershell
+# 停掉旧桩
+Get-NetTCPConnection -LocalPort 443 -State Listen |
+  Where-Object { $_.LocalAddress -eq '0.0.0.0' } |
+  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+
+# 归档旧日志，便于之后 diff
+$log = "_b\logs\stub_$(Get-Date -Format 'yyyyMMdd').log"
+if (Test-Path $log) { Move-Item $log "$log.bak_$(Get-Date -Format 'HHmmss')" -Force }
+
+# 重新起桩（必须 0.0.0.0，不能只绑 127.0.0.1）
+Start-Process python -ArgumentList '"_b\stub\stub_server.py"','--host','0.0.0.0','--port','443' -WindowStyle Hidden
+Start-Sleep 5
+Get-NetTCPConnection -LocalPort 443 -State Listen   # 应看到 0.0.0.0:443
+
+# 起游戏（steamclient 模式，不要替换 DLL）
+$d = "_b\steam_emu\steamclient_mode"
+Start-Process "$d\steamclient_loader_x64.exe" -WorkingDirectory $d
+```
+
+### 5. 首次流程的操作要点（**两个坑，必看**）
+
+清空存档后走的是全新玩家路径：`选语言 → 选国家 → 用户协议 → 创建角色 → 登录 → 大厅`。
+其中有两处 UI 会误导人：
+
+| 环节 | 现象 | 正确操作 |
+|---|---|---|
+| **选国家 / 地区** | 列表**显示为空** | ⚠️ **直接点中间按钮即可通过**，不必等列表加载出来 |
+| **用户协议** | 三个按钮，界面可能空白 | ⚠️ **只点中间那个**（见下） |
+
+用户协议页三个按钮的实测结果：
+
+| 位置 | 结果 |
+|---|---|
+| **左边** | ❌ **闪退** |
+| 右边 | 弹出「同意分析协议」确认框 |
+| **中间** | ✅ **直接进入** |
+
+> 这两点是最容易卡住新手的地方。**列表为空不代表流程卡死**，能点过去就继续往下走。
+
+### 6. 判断是否真的从零开始
+
+看桩日志（`_b\logs\stub_<日期>.log`）。全新流程会先走一串**只有首次启动才会请求**的接口：
+
+```
+GET  /v1/consent/countries/zh-hans                    278 B
+GET  /v1/consent/restrictions/                         60 B
+GET  /v1/consent/documents/EAR-BX-WW/zh-hans/over     267 B
+GET  /consents/EAR-BX-WW/analysis/1/zh-hans.json      372 B
+POST /auth/login                                      291 B
+```
+
+画面会停在 **「调整画面亮度 2/3 — 最高亮度」** —— 这是全新存档才有的初次启动设置流程。
+如果你直接进了大厅并看到存档选择，说明清空没生效（检查是不是删错了目录，或游戏没完全退出就删）。
+
+日志里每行 `HIT` 都应有对应字节数，`STATS` 行应为 `未命中 0 | 错误 0`。
+
+### 7. 恢复备份
+
+```powershell
+$backup = "$env:USERPROFILE\Desktop\MHWilds-save-backup-<时间戳>"
+$saves  = "$env:APPDATA\GSE Saves\3065170\remote\win64_save"
+
+Get-ChildItem $saves -File -Force | Remove-Item -Force      # 先清掉新档
+Copy-Item -Path "$backup\*" -Destination $saves -Recurse -Force
+```
+
+游戏运行中不要覆盖存档，先退出游戏再恢复。
+
+---
+
+## 脱离 Steam 启动
+
+官方关服后 Steam 可能不再允许启动该 App。`_b/steam_emu/` 提供 Steam 模拟层，
+但**有两种截然不同的实现方式，本项目只用其中一种** —— 这点很重要，选错会崩。
+
+| 模式 | 做法 | 本项目状态 |
+|---|---|---|
+| **`steamclient` 模式** | 保留游戏**原版** `steam_api64.dll` 不动，由 `steamclient_loader_x64.exe` 注入 `steamclient64.dll` | ✅ **推荐，实测走通的唯一路径** |
+| `regular` 模式 | 用 Goldberg 的 `steam_api64.dll` **替换**游戏原版 DLL | ❌ **MHWilds 上会崩 `0xC0000005`，不要用** |
+
+> **这是本项目最容易踩的坑**：网上大多数 Goldberg 教程讲的是 `regular` 模式（替换 DLL），
+> 但 MHWilds 不能这么做。正确做法是 `steamclient` 模式，游戏目录里的
+> `steam_api64.dll` 必须保持**原版 298,384 字节**不变。
+
+### 快速开始（steamclient 模式）
+
+**1. 准备 `steamclient_mode/` 目录**
+
+本仓库**不分发**这些二进制（版权原因）。从
+[gse_fork releases](https://github.com/alex47exe/gse_fork/releases) 下载
+**experimental steamclient 构建**，解压后把下列文件放进 `_b\steam_emu\steamclient_mode\`：
+
+```
+_b\steam_emu\steamclient_mode\
+├─ steamclient.dll
+├─ steamclient64.dll
+├─ ColdClientLoader.ini
+├─ steamclient_loader_x32.exe
+├─ steamclient_loader_x64.exe
+├─ GameOverlayRenderer.dll        （建议一并放入，部分程序会检测它是否存在）
+├─ GameOverlayRenderer64.dll      （建议一并放入）
+├─ extra_dlls\                    （可选：内存补丁 DLL）
+└─ userdata\
+```
+
+> 该目录下自带的 `README.experimental_steamclient.md` 是原作者说明，可对照检查。
+
+**2. 确认 `ColdClientLoader.ini` 指向你的游戏**
+
+```ini
+[SteamClient]
+Exe=E:\SteamLibrary\steamapps\common\MonsterHunterWildsBetatest\MonsterHunterWilds.exe
+ExeRunDir=E:\SteamLibrary\steamapps\common\MonsterHunterWildsBetatest
+AppId=3065170
+SteamClientDll=steamclient.dll
+SteamClient64Dll=steamclient64.dll
+```
+
+`Exe` / `ExeRunDir` 必须是**你自己的**游戏路径，`AppId` 必须是 `3065170`。
+
+**3. 启动**
+
+菜单 `[5] Steam 伪装` → 选 `[1]` 检查 → 选 `[2]` 启动。
+
+或直接命令行（**工作目录必须是 loader 所在目录**，它按相对路径找 dll 和 ini）：
+
+```powershell
+$d = "_b\steam_emu\steamclient_mode"
+Start-Process "$d\steamclient_loader_x64.exe" -WorkingDirectory $d
+```
+
+**4. 确认没有误用 regular 模式**
+
+```powershell
+# 游戏目录里这两个文件应该都是 298,384 字节（原版大小）
+Get-ChildItem "E:\SteamLibrary\steamapps\common\MonsterHunterWildsBetatest" -Filter "steam_api64*" |
+  Select-Object Name, Length
+```
+
+如果 `steam_api64.dll` 大小不是 298,384，说明被 regular 模式替换过，
+用菜单 `[5]` → `[3]` 恢复原版 DLL。
+
+### 关于 `regular` 模式（备选，不建议）
+
+`install_emu.ps1` / `uninstall_emu.ps1` 保留的是 regular 模式（替换 DLL）的实现，
+**仅供其它游戏参考**。在 MHWilds 上实测会崩 `0xC0000005`，原因是该游戏的 Steam 接口调用
+在 DLL 被替换后行为不一致。
+
+菜单里保留它但加了警告，安装前需要输入 `yes` 二次确认。用之前请务必确认：
+
+- 游戏目录里已有 `steam_api64.dll.orig` 备份（卸载时靠它恢复）
+- 你清楚自己不是在 MHWilds 上用
+
+> 两种模式的配置文件位置也不同：`steamclient` 模式的配置放在
+> `steamclient64.dll` 旁边；`regular` 模式的配置是游戏目录下的 `steam_settings/`。
+> 两者**不要混用**。
 
 ---
 
@@ -317,4 +546,5 @@ Get-NetTCPConnection -LocalPort 443 -State Listen | ForEach-Object { Stop-Proces
 
 - [REFramework](https://github.com/praydog/REFramework) — 运行时脚本与内存访问
 - [Goldberg Steam Emulator](https://github.com/alex47exe/gse_fork) — Steam API 模拟
+  （本项目用其 **steamclient 注入模式**，不替换游戏原版 `steam_api64.dll`）
 - 协议结构来自对客户端二进制与 OBT 期间流量的分析
