@@ -337,6 +337,12 @@ Get-NetTCPConnection -LocalPort 443 -State Listen | ForEach-Object { Stop-Proces
 
 ---
 
+## 许可 / License
+
+本项目以 [MIT License](LICENSE) 发布，Copyright (c) 2026 OranImp。
+
+---
+
 ## 致谢
 
 - [REFramework](https://github.com/praydog/REFramework) — 运行时脚本与内存访问
